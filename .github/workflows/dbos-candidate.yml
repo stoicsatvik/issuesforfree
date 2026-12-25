@@ -1,0 +1,39 @@
+name: DBOS candidate comparison
+on:
+  push:
+    branches: [research/dbos-961]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: benchmark
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:benchmark@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          git clone https://github.com/dbos-inc/dbos-transact-py.git /tmp/dbos
+          git -C /tmp/dbos rev-parse HEAD
+          pip install /tmp/dbos 'psycopg[binary]==3.2.9'
+      - run: |
+          set -o pipefail
+          cd projects/dbos/issue-961
+          python integration.py | tee baseline.json
+          sed '/counts={"sql"/i\        from candidate import install\n        install(engine)' integration.py > candidate_run.py
+          python candidate_run.py | tee candidate.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: candidate-comparison
+          path: projects/dbos/issue-961/*.json
