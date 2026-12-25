@@ -1,0 +1,57 @@
+name: DBOS three-way scale
+on:
+  push:
+    branches: [research/dbos-961]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        waiters: [100, 1000, 5000, 10000]
+        trial: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: benchmark
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:benchmark@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          git clone https://github.com/dbos-inc/dbos-transact-py.git /tmp/dbos
+          git -C /tmp/dbos rev-parse HEAD | tee revision.txt
+          pip install /tmp/dbos 'psycopg[binary]==3.2.9'
+      - run: |
+          set -o pipefail
+          cd projects/dbos/issue-961
+          sed 's/range(100)/range(${{ matrix.waiters }})/g;s/"waiters":100/"waiters":${{ matrix.waiters }}/g;s/await asyncio.sleep(5)/await asyncio.sleep(20)/g;s/),60/),300/g' integration.py > baseline_run.py
+          sed '/counts={"sql"/i\        from candidate import install\n        install(engine)' baseline_run.py > v1_run.py
+          sed '/counts={"sql"/i\        from indexed import install\n        install(engine)' baseline_run.py > v2_run.py
+          modes=(baseline v1 v2)
+          offset=$(( (${{ matrix.trial }} - 1) % 3 ))
+          failed=0
+          for i in 0 1 2; do
+            mode=${modes[$(( (i+offset)%3 ))]}
+            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE bench_$mode"
+            DATABASE_URL="postgresql://postgres:benchmark@localhost:5432/bench_$mode" /usr/bin/time -v python "${mode}_run.py" 2> "${mode}.stderr" | tee "${mode}.json" || failed=1
+            cat "${mode}.stderr"
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scale-${{ matrix.waiters }}-${{ matrix.trial }}
+          path: |
+            projects/dbos/issue-961/*.json
+            projects/dbos/issue-961/*.stderr
+            revision.txt
