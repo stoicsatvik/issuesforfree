@@ -1,0 +1,49 @@
+name: DBOS indexed routing
+on:
+  push:
+    branches: [research/dbos-961]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        waiters: [100, 1000]
+        trial: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: benchmark
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:benchmark@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          git clone https://github.com/dbos-inc/dbos-transact-py.git /tmp/dbos
+          git -C /tmp/dbos rev-parse HEAD
+          pip install /tmp/dbos 'psycopg[binary]==3.2.9'
+      - run: |
+          set -o pipefail
+          cd projects/dbos/issue-961
+          sed 's/range(100)/range(${{ matrix.waiters }})/g;s/"waiters":100/"waiters":${{ matrix.waiters }}/g;s/await asyncio.sleep(5)/await asyncio.sleep(15)/g' integration.py > baseline_run.py
+          python baseline_run.py | tee baseline.json
+          sed '/counts={"sql"/i\        from indexed import install\n        install(engine)' baseline_run.py > indexed_run.py
+          python indexed_run.py | tee indexed.json
+          # Separate relaxed recovery experiment, explicitly not equivalent to original fallback latency.
+          psql "$DATABASE_URL" -c 'DROP TRIGGER research_completion_trigger ON dbos.workflow_status'
+          sed -i 's/+self._interval/+5*self._interval/g' indexed.py
+          python indexed_run.py | tee relaxed.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: indexed-${{ matrix.waiters }}-${{ matrix.trial }}
+          path: projects/dbos/issue-961/*.json
