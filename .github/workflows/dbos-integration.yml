@@ -1,0 +1,44 @@
+name: DBOS real integration
+on:
+  push:
+    branches: [research/dbos-961]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integration:
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [81aa7ee, main]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: benchmark
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:benchmark@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          git clone https://github.com/dbos-inc/dbos-transact-py.git /tmp/dbos
+          git -C /tmp/dbos checkout "${{ matrix.ref }}"
+          git -C /tmp/dbos rev-parse HEAD | tee revision.txt
+          pip install /tmp/dbos
+      - run: python projects/dbos/issue-961/integration.py | tee integration.json
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integration-${{ matrix.ref }}
+          path: |
+            integration.json
+            revision.txt
